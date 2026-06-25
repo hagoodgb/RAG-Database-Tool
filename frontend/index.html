@@ -1,0 +1,274 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+        <title>RAG Database — AI Interface</title>
+        <link rel="preconnect" href="https://fonts.googleapis.com" />
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+        <link
+            href="https://fonts.googleapis.com/css2?family=DM+Mono:ital,wght@0,300;0,400;0,500;1,400&family=Inter:wght@300;400;500;600&display=swap"
+            rel="stylesheet"
+        />
+        <link rel="stylesheet" href="/static/style.css" />
+    </head>
+    <body>
+        <!-- LAYOUT SHELL -->
+        <div id="app">
+            <!-- LEFT SIDEBAR -->
+            <aside id="sidebar">
+                <div class="sidebar-header">
+                    <div class="logo">
+                        <span class="logo-mark">◈</span>
+                        <span class="logo-text">RAG<em>db</em></span>
+                    </div>
+                    <div
+                        id="index-badge"
+                        class="badge badge--warn"
+                        title="RAG index status"
+                    >
+                        not indexed
+                    </div>
+                </div>
+
+                <!-- Provider selector -->
+                <section class="sidebar-section">
+                    <label class="section-label">AI Provider</label>
+                    <div class="toggle-row">
+                        <button
+                            class="toggle-btn active"
+                            id="btn-ollama"
+                            onclick="setProvider('ollama')"
+                        >
+                            Ollama
+                        </button>
+                        <button
+                            class="toggle-btn"
+                            id="btn-openrouter"
+                            onclick="setProvider('openrouter')"
+                        >
+                            OpenRouter
+                        </button>
+                    </div>
+                </section>
+
+                <!-- Ollama panel -->
+                <section class="sidebar-section" id="panel-ollama">
+                    <label class="section-label">Ollama</label>
+                    <div id="ollama-status" class="connection-status">
+                        <span class="dot dot--idle"></span
+                        ><span class="status-text">checking…</span>
+                    </div>
+                    <select id="ollama-model" class="select-input">
+                        <option value="">— select model —</option>
+                    </select>
+                    <button
+                        class="btn btn--ghost btn--sm"
+                        onclick="refreshOllama()"
+                    >
+                        ↻ Refresh
+                    </button>
+                </section>
+
+                <!-- OpenRouter panel -->
+                <section class="sidebar-section hidden" id="panel-openrouter">
+                    <label class="section-label">OpenRouter</label>
+                    <div class="input-group">
+                        <input
+                            type="password"
+                            id="openrouter-key"
+                            class="text-input"
+                            placeholder="sk-or-…"
+                            autocomplete="off"
+                        />
+                        <button
+                            class="btn btn--ghost btn--sm"
+                            onclick="connectOpenRouter()"
+                        >
+                            Connect
+                        </button>
+                    </div>
+                    <div id="openrouter-status" class="connection-status">
+                        <span class="dot dot--idle"></span
+                        ><span class="status-text">not connected</span>
+                    </div>
+                    <select id="openrouter-model" class="select-input hidden">
+                        <option value="">— select model —</option>
+                    </select>
+                </section>
+
+                <!-- RAG Index -->
+                <section class="sidebar-section">
+                    <label class="section-label">Vector Index</label>
+                    <div id="index-status-line" class="index-meta">—</div>
+                    <button
+                        class="btn btn--primary btn--sm"
+                        id="btn-build-index"
+                        onclick="buildIndex(false)"
+                    >
+                        Build Index
+                    </button>
+                    <button
+                        class="btn btn--ghost btn--sm"
+                        id="btn-rebuild-index"
+                        onclick="buildIndex(true)"
+                        style="margin-top: 4px"
+                    >
+                        ↺ Rebuild
+                    </button>
+                    <div id="index-progress" class="progress-log hidden"></div>
+                </section>
+
+                <!-- DB stats -->
+                <section class="sidebar-section">
+                    <label class="section-label">Database</label>
+                    <div id="db-stats" class="db-stats-grid">
+                        <span class="stat-label">loading…</span>
+                    </div>
+                </section>
+
+                <div class="sidebar-footer">
+                    <button
+                        class="btn btn--ghost btn--sm full-width"
+                        onclick="toggleDBPanel()"
+                    >
+                        <span id="db-panel-toggle-label"
+                            >Open DB Browser →</span
+                        >
+                    </button>
+                </div>
+            </aside>
+
+            <!-- CENTRE: CHAT -->
+            <main id="chat-panel">
+                <div id="chat-header">
+                    <h1 class="chat-title">Ask the database</h1>
+                    <p class="chat-subtitle">
+                        Natural language queries · grounded in your data · zero
+                        hallucination
+                    </p>
+                </div>
+
+                <div id="messages" class="messages-container">
+                    <!-- Welcome state -->
+                    <div id="welcome" class="welcome-screen">
+                        <div class="welcome-icon">◈</div>
+                        <h2 class="welcome-title">Ready to query</h2>
+                        <p class="welcome-body">
+                            Build the index on first run, then ask anything
+                            about the database.
+                        </p>
+                    </div>
+                </div>
+
+                <!-- Input bar -->
+                <div id="input-bar">
+                    <div class="input-wrapper">
+                        <textarea
+                            id="query-input"
+                            class="query-textarea"
+                            placeholder="Ask a question about the database…"
+                            rows="1"
+                            onkeydown="handleKey(event)"
+                            oninput="autoResize(this)"
+                        ></textarea>
+                        <button
+                            id="send-btn"
+                            class="send-btn"
+                            onclick="sendQuery()"
+                            title="Send (Enter)"
+                        >
+                            <svg
+                                width="18"
+                                height="18"
+                                viewBox="0 0 24 24"
+                                fill="none"
+                                stroke="currentColor"
+                                stroke-width="2.5"
+                                stroke-linecap="round"
+                                stroke-linejoin="round"
+                            >
+                                <line x1="22" y1="2" x2="11" y2="13"></line>
+                                <polygon
+                                    points="22 2 15 22 11 13 2 9 22 2"
+                                ></polygon>
+                            </svg>
+                        </button>
+                    </div>
+                    <div class="input-meta">
+                        <span id="model-indicator" class="model-tag"
+                            >no model selected</span
+                        >
+                        <button
+                            class="clear-btn"
+                            onclick="clearChat()"
+                            title="Clear conversation"
+                        >
+                            ✕ clear
+                        </button>
+                    </div>
+                </div>
+            </main>
+
+            <!-- RIGHT: DB BROWSER (hidden by default) -->
+            <aside id="db-panel" class="hidden">
+                <div class="db-panel-header">
+                    <span class="section-label">DB Browser</span>
+                    <button class="close-btn" onclick="toggleDBPanel()">
+                        ✕
+                    </button>
+                </div>
+
+                <!-- Tab bar -->
+                <div class="db-tabs">
+                    <button
+                        class="db-tab active"
+                        onclick="switchDBTab('browse', this)"
+                    >
+                        Browse
+                    </button>
+                    <button class="db-tab" onclick="switchDBTab('sql', this)">
+                        SQL
+                    </button>
+                </div>
+
+                <!-- Browse tab -->
+                <div id="db-tab-browse" class="db-tab-content">
+                    <div class="table-list" id="table-list">
+                        <!-- populated by JS -->
+                    </div>
+                    <div id="table-preview-area" class="table-preview-area">
+                        <div class="preview-placeholder">← Select a table</div>
+                    </div>
+                </div>
+
+                <!-- SQL tab -->
+                <div id="db-tab-sql" class="db-tab-content hidden">
+                    <div class="sql-editor-wrap">
+                        <textarea
+                            id="sql-input"
+                            class="sql-textarea"
+                            placeholder="SELECT * FROM films LIMIT 10;"
+                            spellcheck="false"
+                        ></textarea>
+                        <button
+                            class="btn btn--primary btn--sm"
+                            onclick="runSQL()"
+                            style="margin-top: 8px"
+                        >
+                            ▶ Run Query
+                        </button>
+                    </div>
+                    <div id="sql-result" class="sql-result-area">
+                        <div class="preview-placeholder">
+                            Results will appear here
+                        </div>
+                    </div>
+                </div>
+            </aside>
+        </div>
+        <!-- /#app -->
+
+        <script src="/static/app.js"></script>
+    </body>
+</html>
