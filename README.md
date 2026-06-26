@@ -145,15 +145,6 @@ python data/seed.py
 
 This creates `data/sample.db`. You can verify it worked by checking that the file now exists.
 
-### 5. (Optional) Configure environment variables
-
-Copy the example environment file and edit it if you want to set a default AI provider or model:
-
-```
-cp .env.example .env
-```
-
-Open `.env` in any text editor. The defaults work fine if you plan to configure everything from the GUI.
 
 ---
 
