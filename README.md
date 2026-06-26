@@ -6,6 +6,12 @@ Rag Database Tool connects a database to a large language model (LLM) using a te
 
 ---
 
+## Supported Platforms
+
+- ✅ Linux
+- ✅ Windows
+- ⚠️ macOS (untested)
+
 ## What it does
 
 - **Natural language queries** — ask questions like "which films won the Palme d'Or?" or "who directed the longest film?" and get plain English answers drawn directly from the database
@@ -62,11 +68,27 @@ User Query
 
 ## Requirements
 
-- Python 3.10 or newer
+- Python 3.12 (more recent versions such as Python 3.13 and Python 3.14 may not be supported)
 - An internet connection (for downloading the embedding model on first run — about 90MB, cached permanently after that)
 - Either:
   - **Ollama** installed and running locally (free, no account needed), or
   - An **OpenRouter** API key (free tier available at openrouter.ai)
+
+### Windows-specific requirements
+
+Some Python dependencies (specifically `chroma-hnswlib`) may need to be compiled during installation.
+
+Before installing the Python dependencies, install:
+
+- Microsoft Visual Studio Build Tools 2022
+  - Select the **Desktop development with C++** workload
+  - Include:
+    - MSVC v143 (or newer) C++ build tools
+    - Windows 10/11 SDK
+
+> **Note:** Installing only the Microsoft Visual C++ Redistributable is **not sufficient**. The Build Tools are required to compile native Python extensions.
+
+Future releases will include a Docker image and standalone executable to simplify installation.
 
 ---
 
