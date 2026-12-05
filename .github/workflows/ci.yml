@@ -1,0 +1,49 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# The tests only need to read the code
+permissions:
+  contents: read
+
+# A newer push to the same branch/PR cancels the run that is still going
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    env:
+      # The tests use a fake embedding model and a fake LLM, so nothing should ever
+      # download a model or call out. If a test accidentally tries, fail loudly.
+      HF_HUB_OFFLINE: "1"
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12" # the version the README supports
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-mcp.txt
+            requirements-dev.txt
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          # CPU-only torch: the default Linux wheel bundles ~2 GB of CUDA libraries
+          # that neither the app nor the tests use.
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          # The real dependency set, so CI also proves a fresh install resolves.
+          pip install -r requirements-dev.txt
+
+      - name: Run tests
+        run: pytest

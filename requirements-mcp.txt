@@ -1,0 +1,7 @@
+# Optional: only needed for the MCP server (python -m backend.mcp_server).
+# The web app does not use it.
+-r requirements.txt
+# Pinned to 1.12.4 on purpose: it is the newest release that installs alongside the
+# pins in requirements.txt (mcp 2.x needs pydantic>=2.12 and uvicorn>=0.31), and it
+# only works with pydantic 2.9.x.
+mcp==1.12.4

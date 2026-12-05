@@ -18,13 +18,71 @@ const state = {
   dbPanelOpen: false,
   activeTable: null,
   activeDBTab: "browse",
+  examples: [], // suggested questions, generated from the live schema by the server
 };
 
 // Boot
-window.addEventListener("DOMContentLoaded", () => {
+window.addEventListener("DOMContentLoaded", async () => {
+  await initAuth();
   loadStatus();
+  loadExamples();
   refreshOllama();
 });
+
+// ACCESS TOKEN (only used when the server has API_TOKEN set)
+const TOKEN_KEY = "rag_api_token";
+
+function getToken() {
+  return localStorage.getItem(TOKEN_KEY) || "";
+}
+
+function showAuthPrompt(message) {
+  document.getElementById("panel-auth").classList.remove("hidden");
+  setStatus(document.getElementById("auth-status"), "err", message);
+}
+
+async function initAuth() {
+  document.getElementById("auth-token")?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") saveToken();
+  });
+  try {
+    const resp = await fetch(`${API}/api/auth`);
+    const { required } = await resp.json();
+    if (required && !getToken()) showAuthPrompt("token required");
+  } catch {
+    /* server unreachable — the normal status calls will report it */
+  }
+}
+
+async function saveToken() {
+  const input = document.getElementById("auth-token");
+  const token = input.value.trim();
+  const statusEl = document.getElementById("auth-status");
+  if (!token) {
+    setStatus(statusEl, "err", "enter the token");
+    return;
+  }
+  setStatus(statusEl, "loading", "checking…");
+  try {
+    const resp = await fetch(`${API}/api/status`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (resp.status === 401) {
+      setStatus(statusEl, "err", "incorrect token");
+      return;
+    }
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+  } catch (e) {
+    setStatus(statusEl, "err", "could not verify token");
+    return;
+  }
+  localStorage.setItem(TOKEN_KEY, token);
+  input.value = "";
+  setStatus(statusEl, "ok", "token saved");
+  loadStatus();
+  loadExamples();
+  refreshOllama();
+}
 
 // STATUS
 async function loadStatus() {
@@ -62,7 +120,7 @@ function renderDBStats(tables) {
   grid.innerHTML = Object.entries(tables)
     .map(
       ([t, n]) =>
-        `<span class="stat-label">${t}</span><span class="stat-value">${n}</span>`,
+        `<span class="stat-label">${escapeHTML(t)}</span><span class="stat-value">${escapeHTML(n)}</span>`,
     )
     .join("");
 }
@@ -190,9 +248,8 @@ async function buildIndex(force = false) {
   progress.textContent = "";
 
   try {
-    const resp = await fetch(`${API}/api/index/build`, {
+    const resp = await apiFetch("/api/index/build", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ force }),
     });
 
@@ -218,6 +275,8 @@ async function buildIndex(force = false) {
             progress.textContent =
               "Index already exists. Use Rebuild to refresh.";
             updateIndexBadge(ev.stats);
+          } else if (ev.type === "error") {
+            progress.textContent += `\nError: ${ev.message}`;
           } else if (ev.type === "done") {
             if (ev.summary) {
               progress.textContent += `\nDone — ${ev.summary.documents_indexed} documents indexed.`;
@@ -301,9 +360,8 @@ async function sendQuery() {
         state.provider === "openrouter" ? state.openrouterKey : null,
     };
 
-    const resp = await fetch(`${API}/api/chat`, {
+    const resp = await apiFetch("/api/chat", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     });
 
@@ -336,6 +394,8 @@ async function sendQuery() {
           if (ev.type === "status") {
             statusEl.textContent = ev.message;
             statusEl.classList.remove("hidden");
+          } else if (ev.type === "sql") {
+            renderSqlInfo(sourcesEl, ev);
           } else if (ev.type === "context") {
             statusEl.classList.add("hidden");
             renderSources(sourcesEl, ev.chunks);
@@ -417,6 +477,44 @@ function appendAssistantMessage() {
   return { msgEl: msg, textEl, sourcesEl, statusEl };
 }
 
+// Shows what the Text-to-SQL step did: the query that was run, or why there isn't one.
+function renderSqlInfo(container, info) {
+  if (info.not_applicable) return; // the model said this isn't a SQL question
+  container.classList.remove("hidden");
+
+  const log = (info.attempt_log || []).join("\n");
+  const box = document.createElement("div");
+  if (info.error && info.rows !== 0) {
+    box.className = "sql-note sql-note--fail";
+    box.textContent = `Text-to-SQL produced no result. The answer is based on table lookups and retrieved rows only.`;
+    if (log) {
+      const pre = document.createElement("pre");
+      pre.textContent = log;
+      box.appendChild(pre);
+    }
+  } else {
+    const details = document.createElement("details");
+    details.className = "sql-note";
+    const summary = document.createElement("summary");
+    const tries = info.attempts > 1 ? `, ${info.attempts} attempts` : "";
+    summary.textContent =
+      info.rows === 0
+        ? `SQL used — returned no rows${tries}`
+        : `SQL used — ${info.rows} row${info.rows === 1 ? "" : "s"}${tries}`;
+    const pre = document.createElement("pre");
+    pre.textContent = info.query;
+    details.appendChild(summary);
+    details.appendChild(pre);
+    if (log) {
+      const earlier = document.createElement("pre");
+      earlier.textContent = `Earlier attempts:\n${log}`;
+      details.appendChild(earlier);
+    }
+    box.appendChild(details);
+  }
+  container.appendChild(box);
+}
+
 function renderSources(container, chunks) {
   if (!chunks || chunks.length === 0) return;
   container.classList.remove("hidden");
@@ -458,20 +556,40 @@ function clearChat() {
   const welcome = document.createElement("div");
   welcome.id = "welcome";
   welcome.className = "welcome-screen";
-  welcome.innerHTML = `
+  welcome.innerHTML = welcomeHTML();
+  container.appendChild(welcome);
+}
+
+// Welcome screen contents. The example questions come from the server, which
+// builds them from whatever database is loaded (see backend/examples.py).
+function welcomeHTML() {
+  const chips = state.examples
+    .map(
+      (q) =>
+        `<button class="example-chip" onclick="useExample(this)">${escapeHTML(q)}</button>`,
+    )
+    .join("");
+  return `
     <div class="welcome-icon">◈</div>
     <h2 class="welcome-title">Ready to query</h2>
-    <p class="welcome-body">Build the index first, then ask anything about the film festival awards database.</p>
-    <div class="example-queries">
-      <p class="examples-label">Try asking</p>
-      <button class="example-chip" onclick="useExample(this)">Which films won the Palme d'Or at Cannes?</button>
-      <button class="example-chip" onclick="useExample(this)">What films did Bong Joon-ho direct and what awards did they win?</button>
-      <button class="example-chip" onclick="useExample(this)">Show me all French films in the database</button>
-      <button class="example-chip" onclick="useExample(this)">Which director has the most Palme d'Or wins?</button>
-      <button class="example-chip" onclick="useExample(this)">What is the longest film in the database?</button>
-    </div>
+    <p class="welcome-body">Build the index on first run, then ask anything about the database.</p>
+    ${chips ? `<div class="example-queries"><p class="examples-label">Try asking</p>${chips}</div>` : ""}
   `;
-  container.appendChild(welcome);
+}
+
+async function loadExamples() {
+  try {
+    const data = await api("/api/examples");
+    state.examples = Array.isArray(data.examples) ? data.examples : [];
+    if (data.sql_example) {
+      document.getElementById("sql-input").placeholder = data.sql_example;
+    }
+  } catch (e) {
+    console.warn("Examples fetch failed:", e);
+    return;
+  }
+  const welcome = document.getElementById("welcome");
+  if (welcome) welcome.innerHTML = welcomeHTML();
 }
 
 // DB BROWSER
@@ -626,13 +744,29 @@ async function runSQL() {
 }
 
 // UTILITIES
+// fetch() wrapper for /api/* calls: adds the access token, and on 401 shows the
+// token prompt. Returns the raw Response so streaming callers can read the body.
+async function apiFetch(path, opts = {}) {
+  const headers = { "Content-Type": "application/json", ...opts.headers };
+  const token = getToken();
+  if (token) headers["Authorization"] = `Bearer ${token}`;
+
+  const resp = await fetch(`${API}${path}`, { ...opts, headers });
+  if (resp.status === 401) {
+    showAuthPrompt(token ? "incorrect token" : "token required");
+    throw new Error("Unauthorized — enter the access token in the sidebar");
+  }
+  if (resp.status === 403) {
+    const detail = await resp.json().catch(() => ({}));
+    throw new Error(detail.detail || "Forbidden");
+  }
+  return resp;
+}
+
 async function api(path, method = "GET", body = null) {
-  const opts = {
-    method,
-    headers: { "Content-Type": "application/json" },
-  };
+  const opts = { method };
   if (body) opts.body = JSON.stringify(body);
-  const resp = await fetch(`${API}${path}`, opts);
+  const resp = await apiFetch(path, opts);
   if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
   return resp.json();
 }

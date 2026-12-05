@@ -31,6 +31,30 @@
                     </div>
                 </div>
 
+                <!-- Access token (only shown when the server requires one) -->
+                <section class="sidebar-section hidden" id="panel-auth">
+                    <label class="section-label">Access Token</label>
+                    <div class="input-group">
+                        <input
+                            type="password"
+                            id="auth-token"
+                            class="text-input"
+                            placeholder="API_TOKEN from .env"
+                            autocomplete="off"
+                        />
+                        <button
+                            class="btn btn--ghost btn--sm"
+                            onclick="saveToken()"
+                        >
+                            Save
+                        </button>
+                    </div>
+                    <div id="auth-status" class="connection-status">
+                        <span class="dot dot--idle"></span
+                        ><span class="status-text">token required</span>
+                    </div>
+                </section>
+
                 <!-- Provider selector -->
                 <section class="sidebar-section">
                     <label class="section-label">AI Provider</label>
@@ -248,7 +272,7 @@
                         <textarea
                             id="sql-input"
                             class="sql-textarea"
-                            placeholder="SELECT * FROM films LIMIT 10;"
+                            placeholder="SELECT * FROM … LIMIT 10;"
                             spellcheck="false"
                         ></textarea>
                         <button

@@ -13,14 +13,18 @@ Flow:
   5. Embeddings are stored in ChromaDB (persisted to disk)
   6. At query time, the top-K most relevant chunks are retrieved
      and returned as grounding context for the LLM prompt
+
+Rebuilds are safe: the new index is built under a temporary name and swapped
+in only once it is complete, so a failed build never leaves you without an index.
 """
 
+import logging
 import os
 from typing import Optional
 
 import chromadb
+from chromadb.config import Settings as ChromaSettings
 from chromadb.utils import embedding_functions
-from sentence_transformers import SentenceTransformer
 
 from backend.config import settings
 from backend.database import (
@@ -29,61 +33,67 @@ from backend.database import (
     get_schema,
 )
 
-# Singleton helpers  (model + client loaded once per process)
-_model: Optional[SentenceTransformer] = None
+_PAGE_SIZE = 1000  # rows read from SQLite at a time while building
+_UPSERT_BATCH = 50  # documents embedded and stored at a time
+_BUILDING_SUFFIX = "__building"  # temp collection name while a rebuild runs
+
+# Singleton helpers  (embedding model + client loaded once per process)
 _client: Optional[chromadb.PersistentClient] = None
-_collection = None
+_embedding_function = None
 
 
-def _get_model() -> SentenceTransformer:
-    global _model
-    if _model is None:
+def _get_embedding_function():
+    """
+    The shared embedding function. Chroma caches the loaded model by name, so
+    this loads the model once. (Tests replace this to avoid the model download.)
+    """
+    global _embedding_function
+    if _embedding_function is None:
         print(f"[RAG] Loading embedding model: {settings.embedding_model}")
-        _model = SentenceTransformer(settings.embedding_model)
-    return _model
+        _embedding_function = embedding_functions.SentenceTransformerEmbeddingFunction(
+            model_name=settings.embedding_model
+        )
+    return _embedding_function
 
 
 def _get_client() -> chromadb.PersistentClient:
     global _client
     if _client is None:
+        # Chroma 0.5.x calls posthog with an old signature that newer posthog
+        # releases reject, logging an error on every event even though telemetry is
+        # off (anonymized_telemetry=False below keeps it from ever being sent).
+        # Silence just that logger.
+        logging.getLogger("chromadb.telemetry.product.posthog").setLevel(
+            logging.CRITICAL
+        )
         os.makedirs(settings.chroma_path, exist_ok=True)
-        _client = chromadb.PersistentClient(path=settings.chroma_path)
+        _client = chromadb.PersistentClient(
+            path=settings.chroma_path,
+            settings=ChromaSettings(anonymized_telemetry=False),
+        )
     return _client
 
 
-# Return and (create -> optional) ChromaDB collection
-def _get_collection(create: bool = False):
-    global _collection
-    client = _get_client()
-    _get_model()  # ensure model is loaded
-
-    ef = embedding_functions.SentenceTransformerEmbeddingFunction(
-        model_name=settings.embedding_model
-    )
-
-    if create:
-        try:
-            client.delete_collection(settings.rag_collection_name)
-        except Exception:
-            pass
-        _collection = client.create_collection(
+def _get_collection():
+    """Return the live ChromaDB collection, or None if it hasn't been built yet."""
+    try:
+        return _get_client().get_collection(
             name=settings.rag_collection_name,
-            embedding_function=ef,
-            metadata={"hnsw:space": "cosine"},
+            embedding_function=_get_embedding_function(),
         )
-    else:
-        try:
-            _collection = client.get_collection(
-                name=settings.rag_collection_name,
-                embedding_function=ef,
-            )
-        except Exception:
-            _collection = None
+    except Exception:
+        return None
 
-    return _collection
 
+def _delete_collection_if_exists(client, name: str) -> None:
+    try:
+        client.delete_collection(name)
+    except Exception:
+        pass  # nothing to delete
+
+
+def _row_to_document(table: str, row: dict, columns: list[str]) -> str:
     """
-    Document Serialisation ->
     Convert a single database row into a human-readable text document.
     Works with any table/column structure — no schema assumptions.
 
@@ -93,10 +103,6 @@ def _get_collection(create: bool = False):
       <column>: <value>
       ...
     """
-
-
-def _row_to_document(table: str, row: dict, columns: list[str]) -> str:
-
     lines = [f"TABLE: {table.upper()}"]
     for col in columns:
         value = row.get(col)
@@ -104,10 +110,17 @@ def _row_to_document(table: str, row: dict, columns: list[str]) -> str:
             lines.append(f"{col}: {value}")
     return "\n".join(lines)
 
+
+def _table_summary_document(
+    table: str, rows: list[dict], columns: list[str], total_rows: int
+) -> str:
     """
     Produce a single condensed summary document for an entire table.
     Useful for queries like "what tables/entities exist?" and gives the
     retriever a high-level document to match against broad queries.
+
+    `rows` may be only the indexed subset of a very large table; `total_rows`
+    is the real row count.
 
     Format:
       SUMMARY OF TABLE: <table_name>
@@ -117,13 +130,9 @@ def _row_to_document(table: str, row: dict, columns: list[str]) -> str:
         col1: val1, val2, val3 ...
         col2: val1, val2, val3 ...
     """
-
-
-def _table_summary_document(table: str, rows: list[dict], columns: list[str]) -> str:
-
     lines = [
         f"SUMMARY OF TABLE: {table.upper()}",
-        f"Total rows: {len(rows)}",
+        f"Total rows: {total_rows}",
         f"Columns: {', '.join(columns)}",
         "Sample values (up to 10 rows):",
     ]
@@ -144,19 +153,108 @@ def _table_summary_document(table: str, rows: list[dict], columns: list[str]) ->
 
     return "\n".join(lines)
 
+
+def _read_rows(table: str, total: int, cap: int) -> list[dict]:
+    """Read up to `cap` rows of a table, a page at a time."""
+    wanted = min(total, cap)
+    rows: list[dict] = []
+    while len(rows) < wanted:
+        page = fetch_rows(
+            table, limit=min(_PAGE_SIZE, wanted - len(rows)), offset=len(rows)
+        )
+        if not page:
+            break
+        rows.extend(page)
+    return rows
+
+
+def _collect_documents(progress) -> tuple[list[str], list[str], list[dict], dict]:
     """
-    (Re-)build the entire ChromaDB index from scratch.
+    Read the database and build every document. Touches only SQLite, never the
+    index, so a database problem can't damage an existing index.
+
+    Returns (ids, texts, metadatas, truncated_tables) where truncated_tables maps
+    table name -> real row count for tables larger than RAG_MAX_ROWS_PER_TABLE.
+    """
+    schema = get_schema()  # {table_name: [{name, type, pk, notnull}, ...]}
+
+    ids: list[str] = []
+    texts: list[str] = []
+    metas: list[dict] = []
+    used_ids: set[str] = set()
+    truncated: dict[str, int] = {}
+
+    def unique_id(base: str) -> str:
+        # Chroma rejects a whole batch if an ID repeats (e.g. NULL primary keys,
+        # or a pk value that happens to equal "SUMMARY"), so never reuse one.
+        candidate, n = base, 1
+        while candidate in used_ids:
+            n += 1
+            candidate = f"{base}__dup{n}"
+        used_ids.add(candidate)
+        return candidate
+
+    cap = settings.rag_max_rows_per_table
+    total_tables = len(schema)
+    for t_idx, (table, col_defs) in enumerate(schema.items(), 1):
+        columns = [c["name"] for c in col_defs]
+        pk_cols = [c["name"] for c in col_defs if c["pk"]]
+
+        total = get_row_count(table)
+        rows = _read_rows(table, total, cap)
+        if total > len(rows):
+            truncated[table] = total
+            progress(
+                f"WARNING: {table} has {total} rows; indexing only the first "
+                f"{len(rows)} (raise RAG_MAX_ROWS_PER_TABLE to index more)."
+            )
+        progress(f"[{t_idx}/{total_tables}] Chunking {table} ({len(rows)} rows)...")
+
+        for r_idx, row in enumerate(rows):
+            if pk_cols:
+                pk_val = "_".join(str(row.get(c)) for c in pk_cols)
+            else:
+                pk_val = str(r_idx)
+
+            ids.append(unique_id(f"{table}__{pk_val}"))
+            texts.append(_row_to_document(table, row, columns))
+            metas.append(
+                {
+                    "type": "row",
+                    "table": table,
+                    "pk": pk_val,
+                    # Store up to 5 column values as metadata for filtering/display
+                    **{
+                        f"col_{col}": str(row[col])[:64]
+                        for col in columns[:5]
+                        if row.get(col) is not None
+                    },
+                }
+            )
+
+        # Table summary document
+        ids.append(unique_id(f"{table}__SUMMARY"))
+        texts.append(_table_summary_document(table, rows, columns, total))
+        metas.append({"type": "summary", "table": table, "row_count": str(total)})
+
+    return ids, texts, metas, truncated
+
+
+def build_index(progress_callback=None) -> dict:
+    """
+    (Re-)build the entire ChromaDB index.
 
     Fully generic: introspects the live schema, iterates every table,
     and produces two document types per table:
       - One document per row  (granular, for specific lookups)
       - One summary document  (broad, for overview queries)
 
-    Returns a summary dict: {documents_indexed, chunks_by_type}.
+    The database is read first; the new index is then built under a temporary
+    name and swapped in only on success, so a failure at any point (unreadable
+    database, embedding error, ...) leaves the previous index untouched.
+
+    Returns a summary dict: {documents_indexed, chunks_by_type, truncated_tables}.
     """
-
-
-def build_index(progress_callback=None) -> dict:
 
     def _progress(msg: str):
         if progress_callback:
@@ -166,95 +264,64 @@ def build_index(progress_callback=None) -> dict:
 
     _progress("Starting index build — this may take a moment on first run...")
 
-    collection = _get_collection(create=True)
-    schema = get_schema()  # {table_name: [{name, type, pk, notnull}, ...]}
+    ids, texts, metas, truncated = _collect_documents(_progress)
 
-    all_ids: list[str] = []
-    all_texts: list[str] = []
-    all_metas: list[dict] = []
-
-    total_tables = len(schema)
-    for t_idx, (table, col_defs) in enumerate(schema.items(), 1):
-        columns = [c["name"] for c in col_defs]
-
-        # cap -> adjust higher if DB is very large
-        rows = fetch_rows(table, limit=10_000)
-
-        _progress(f"[{t_idx}/{total_tables}] Chunking {table} ({len(rows)} rows)...")
-
-        # Build a stable ID: table_rowindex
-        for r_idx, row in enumerate(rows):
-            pk_cols = [c["name"] for c in col_defs if c["pk"]]
-            if pk_cols:
-                pk_val = "_".join(str(row.get(c, r_idx)) for c in pk_cols)
-            else:
-                pk_val = str(r_idx)
-
-            doc_id = f"{table}__{pk_val}"
-            text = _row_to_document(table, row, columns)
-            meta = {
-                "type": "row",
-                "table": table,
-                "pk": pk_val,
-                # Store up to 5 column values as metadata for filtering/display
-                **{
-                    f"col_{col}": str(row[col])[:64]
-                    for col in columns[:5]
-                    if row.get(col) is not None
-                },
-            }
-            all_ids.append(doc_id)
-            all_texts.append(text)
-            all_metas.append(meta)
-
-        # Table summary document
-        summary_id = f"{table}__SUMMARY"
-        summary_text = _table_summary_document(table, rows, columns)
-        summary_meta = {
-            "type": "summary",
-            "table": table,
-            "row_count": str(len(rows)),
-        }
-        all_ids.append(summary_id)
-        all_texts.append(summary_text)
-        all_metas.append(summary_meta)
-
-    # Upsert into ChromaDB in batches
-    _progress(f"Embedding and storing {len(all_ids)} documents...")
-    batch_size = 50
-    for i in range(0, len(all_ids), batch_size):
-        collection.upsert(
-            ids=all_ids[i : i + batch_size],
-            documents=all_texts[i : i + batch_size],
-            metadatas=all_metas[i : i + batch_size],
-        )
-
-    counts = {}
-    for m in all_metas:
+    counts: dict[str, int] = {}
+    for m in metas:
         counts[m["type"]] = counts.get(m["type"], 0) + 1
-
-    _progress(f"Index complete: {len(all_ids)} documents stored.")
-
-    return {
-        "documents_indexed": len(all_ids),
+    summary = {
+        "documents_indexed": len(ids),
         "chunks_by_type": counts,
+        "truncated_tables": truncated,
     }
+
+    if not ids:
+        _progress("No tables found in the database; keeping the existing index.")
+        return summary
+
+    client = _get_client()
+    live_name = settings.rag_collection_name
+    temp_name = live_name + _BUILDING_SUFFIX
+
+    _delete_collection_if_exists(client, temp_name)  # leftover from a crashed build
+    building = client.create_collection(
+        name=temp_name,
+        embedding_function=_get_embedding_function(),
+        metadata={"hnsw:space": "cosine"},
+    )
+
+    try:
+        _progress(f"Embedding and storing {len(ids)} documents...")
+        for i in range(0, len(ids), _UPSERT_BATCH):
+            building.upsert(
+                ids=ids[i : i + _UPSERT_BATCH],
+                documents=texts[i : i + _UPSERT_BATCH],
+                metadatas=metas[i : i + _UPSERT_BATCH],
+            )
+    except BaseException:
+        _delete_collection_if_exists(client, temp_name)
+        raise
+
+    # Swap: the new index is complete, so retire the old one and take its name.
+    _delete_collection_if_exists(client, live_name)
+    building.modify(name=live_name)
+
+    _progress(f"Index complete: {len(ids)} documents stored.")
+    return summary
 
 
 # Returns True if non-empty index already exists
 def index_exists() -> bool:
     try:
-        col = _get_collection(create=False)
-        if col is None:
-            return False
-        return col.count() > 0
+        col = _get_collection()
+        return col is not None and col.count() > 0
     except Exception:
         return False
 
 
 # Retrieve top-K most relevant documents for query. Returns list of dicts: {id, text, metadata, distance}
 def retrieve(query: str, top_k: Optional[int] = None) -> list[dict]:
-    col = _get_collection(create=False)
+    col = _get_collection()
     if col is None or col.count() == 0:
         raise RuntimeError("Index is empty — run build_index() first.")
 
@@ -297,7 +364,7 @@ def build_context_block(chunks: list[dict]) -> str:
 # Return basic stats about the current index
 def get_index_stats() -> dict:
     try:
-        col = _get_collection(create=False)
+        col = _get_collection()
         if col is None:
             return {"indexed": False, "count": 0}
         count = col.count()

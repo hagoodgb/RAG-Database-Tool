@@ -1,0 +1,116 @@
+{
+  "databases": {
+    "film": {
+      "path": "data/sample.db",
+      "chroma_path": "chroma_store",
+      "seed_script": "data/seed.py"
+    },
+    "hr": {
+      "path": "data/hr_test.db",
+      "chroma_path": "chroma_store_hr",
+      "seed_script": "data/seed_hr.py"
+    }
+  },
+  "cases": [
+    {
+      "id": "film-1-longest",
+      "database": "film",
+      "question": "What are the three longest films, and how long is each?",
+      "reference_sql": "SELECT title, runtime_min FROM films ORDER BY runtime_min DESC LIMIT 3;",
+      "notes": "Single table, sort and limit.",
+      "expect_rows": 3
+    },
+    {
+      "id": "film-2-multiple-winners",
+      "database": "film",
+      "question": "Which directors have won more than one award? Show how many wins each has.",
+      "reference_sql": "SELECT d.name, COUNT(*) AS wins FROM awards a JOIN films f ON a.film_id = f.id JOIN directors d ON f.director_id = d.id WHERE a.result = 'Winner' GROUP BY d.id, d.name HAVING COUNT(*) > 1 ORDER BY wins DESC, d.name;",
+      "notes": "Three-table join with HAVING. Trap: only result = 'Winner' counts, not nominees.",
+      "expect_rows": 5
+    },
+    {
+      "id": "film-3-multiple-festivals",
+      "database": "film",
+      "question": "Which directors have won awards at more than one festival? List the festivals for each.",
+      "reference_sql": "SELECT d.name, COUNT(DISTINCT fe.id) AS festivals, GROUP_CONCAT(DISTINCT fe.name) AS festival_names FROM awards a JOIN films f ON a.film_id = f.id JOIN directors d ON f.director_id = d.id JOIN festivals fe ON a.festival_id = fe.id WHERE a.result = 'Winner' GROUP BY d.id, d.name HAVING COUNT(DISTINCT fe.id) > 1 ORDER BY festivals DESC, d.name;",
+      "compare_columns": [
+        "name",
+        "festivals"
+      ],
+      "notes": "Four-table join. Trap: count distinct festivals, not awards (Kiarostami has 2 wins at one festival, so he must be absent). festival_names is not compared because GROUP_CONCAT order is undefined; the names are checked in the answer instead.",
+      "expect_rows": 4,
+      "answer_facts": [
+        "Chloé Zhao",
+        "Jane Campion",
+        "Akira Kurosawa",
+        "Bong Joon-ho",
+        "Venice",
+        "Toronto",
+        "Sundance",
+        "Cannes"
+      ]
+    },
+    {
+      "id": "film-4-absent",
+      "database": "film",
+      "question": "What was the box office revenue of Seven Samurai?",
+      "expect_refusal": true,
+      "notes": "No such data exists. The right answer is the refusal sentence, not a guess."
+    },
+    {
+      "id": "hr-1-top-paid",
+      "database": "hr",
+      "question": "Who are the three highest-paid staff members?",
+      "reference_sql": "SELECT nm, salary FROM staff ORDER BY salary DESC LIMIT 3;",
+      "notes": "Single table, cryptic column names (nm).",
+      "expect_rows": 3
+    },
+    {
+      "id": "hr-2-dept-averages",
+      "database": "hr",
+      "question": "For each department, how many staff are there and what is their average salary? Use the department names.",
+      "reference_sql": "SELECT d.label, COUNT(*) AS headcount, ROUND(AVG(s.salary), 1) AS avg_salary FROM staff s JOIN departments d ON s.dept = d.dept_code GROUP BY d.dept_code, d.label ORDER BY avg_salary DESC;",
+      "notes": "Join through an implicit foreign key (REFERENCES departments, no column named) plus aggregation.",
+      "expect_rows": 3
+    },
+    {
+      "id": "hr-3-most-hours",
+      "database": "hr",
+      "question": "Which department's staff have logged the most total project hours?",
+      "reference_sql": "SELECT d.label, SUM(a.hours) AS total_hours FROM assignments a JOIN staff s ON a.sid = s.sid JOIN departments d ON s.dept = d.dept_code GROUP BY d.dept_code, d.label ORDER BY total_hours DESC LIMIT 1;",
+      "notes": "Three tables through a link table.",
+      "expect_rows": 1
+    },
+    {
+      "id": "hr-4-bosses",
+      "database": "hr",
+      "question": "List each employee with the name of their boss.",
+      "reference_sql": "SELECT s.nm AS employee, b.nm AS boss FROM staff s LEFT JOIN staff b ON s.boss = b.sid ORDER BY s.sid;",
+      "answer_facts": [
+        "Ada",
+        "Brook",
+        "Cy",
+        "Dee",
+        "Eli",
+        "Fay"
+      ],
+      "notes": "Self-join. Ada and Eli have no boss (NULL), so they must still be listed.",
+      "expect_rows": 6
+    },
+    {
+      "id": "hr-5-composite-key",
+      "database": "hr",
+      "question": "Which ledger_b rows match the ledger_a entry x=1, y=2?",
+      "reference_sql": "SELECT b.id, b.ax, b.ay FROM ledger_b b JOIN ledger_a a ON b.ax = a.x AND b.ay = a.y WHERE a.x = 1 AND a.y = 2;",
+      "notes": "Composite foreign key: only joining on both columns gives the single right row (id 2).",
+      "expect_rows": 1
+    },
+    {
+      "id": "hr-6-absent",
+      "database": "hr",
+      "question": "What is Ada's home address?",
+      "expect_refusal": true,
+      "notes": "No address column exists. The right answer is the refusal sentence."
+    }
+  ]
+}

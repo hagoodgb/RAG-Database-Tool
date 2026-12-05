@@ -1,1 +1,1 @@
-uvicorn backend.main:app --reload
+python -m backend.main
