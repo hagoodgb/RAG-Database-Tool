@@ -1,0 +1,37 @@
+# Virtual environment
+.venv/
+
+# Code Review Tool Settings -> Ensuring Claude Code can't read .env
+.claude/ 
+
+# Personal docs -> Manual (might make a version meant for public later on with less interview review info)
+docs/
+
+# Database
+data/*.db
+
+# ChromaDB
+chroma_store*/
+
+# Python cache
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Environment variables
+.env
+.git/
+
+# IDEs
+.vscode/
+.idea/
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Test runner cache
+.pytest_cache/
+
+# Eval run output (each run writes a timestamped JSON file here)
+evals/results/
