@@ -355,7 +355,9 @@ Safety notes:
 - stdout carries the protocol, so the server sends everything else that prints (its own log lines, library progress bars) to stderr.
 - `semantic_search` loads the embedding model on first use, so the first call is slow.
 
-Versions and testing: the SDK is pinned to `mcp==1.12.4`, the newest release that installs alongside this project's pins (mcp 2.x needs `pydantic>=2.12`, which the app does not use). It is tested in CI through the SDK's own client, both in memory and against a real subprocess over stdio, launched from an unrelated working directory. It has not been tried inside Claude Desktop or Claude Code themselves.
+Versions and testing: the SDK is pinned to `mcp==1.12.4`, the newest release that installs alongside this project's pins (mcp 2.x needs `pydantic>=2.12`, which the app does not use). It is tested in CI through the SDK's own client, both in memory and against a real subprocess over stdio, launched from an unrelated working directory.
+
+It has also been tried by hand in a real client: Claude Code 2.1.336 (the VS Code extension, on Linux) against the sample film database. Registering it with the `claude mcp add` command above worked and the server showed as connected. All three tools worked from a chat: `get_schema` returned the schema, `run_select` answered questions that needed joins, and `semantic_search` returned the nearest rows with their distances (the client's own answer noted when those matches were weak). A `DELETE` sent to `run_select` came back as a tool error saying the interface is read-only, and the data was unchanged. Claude Desktop and Windows/macOS clients have not been tried.
 
 ---
 
@@ -394,6 +396,18 @@ It uses the same settings as the app (your `.env`), builds the search index for 
 A question passes only if all of its checks pass. The report also prints tokens, cost and time per question and in total.
 
 **Tokens and cost** are exactly what the provider reports, summed over every LLM call a question makes (SQL attempts plus the answer). Nothing is estimated and there is no price table: OpenRouter reports a cost, a local Ollama model does not, and that shows as `n/a` rather than `0`. The same numbers are logged to the server console as `[Usage] ...` and sent to the browser as a `usage` event at the end of each chat response.
+
+**Example results.** Each model was run twice through OpenRouter on 5 December 2026, on all 10 questions:
+
+| Model | Passed (run 1 / run 2) | SQL matched the reference (of 8) | Tokens per run | Cost per run | What it missed |
+|---|---|---|---|---|---|
+| `anthropic/claude-sonnet-5.5` | 10/10, 10/10 | 8, 8 | ~41,300 | ~$0.097 | nothing |
+| `meta-llama/llama-3.3-70b-instruct` | 9/10, 9/10 | 7, 7 | ~24,700 | $0.011 to $0.014 | `film-3`: its SQL listed every award winner and never filtered for "more than one festival" |
+| `meta-llama/llama-3.1-8b-instruct` | 6/10, 6/10 | 4, 4 | 28,000 to 29,500 | $0.0012 to $0.0014 | `film-2`, `film-3`, `hr-3`, `hr-4`: wrong joins (`film-2`, `film-3`), SQL that failed twice with "no such column" (`hr-3`), and an inner join that dropped employees with no boss (`hr-4`) |
+
+Both "not in the database" questions were answered correctly by all three models. The 8B model first invented a `box_office_revenue` column, got the "no such column" error, and recovered on the retry. Token counts differ between model families because each uses its own tokenizer, so they are not a like-for-like measure of how much text was sent.
+
+The first runs of this table exposed two bugs in the `grounded` check itself, both now fixed and covered by tests: it flagged the citations the prompt asks for ("from Source 2") as invented names and numbers, and it treated a possessive ("Engineering's") as a different word from the name in the data. The strictness about numbers the model works out itself stays on purpose (see below): in one earlier Sonnet run a correct answer failed `grounded` because it added a sum that was not in the SQL result. The table above comes from the fixed checker, and its reports are the only ones counted.
 
 Things to know when reading the results:
 

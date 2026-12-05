@@ -129,6 +129,31 @@ def test_an_invented_name_is_caught():
     assert r["unsupported_names"] == ["Akira Kurosawa"]
 
 
+def test_a_source_citation_is_not_an_invented_name_or_number():
+    # The answer prompt tells the model to write "from Source 2"; the labels are not in the evidence.
+    answer = "Seven Samurai runs 207 minutes (from Source 1), per Source 12 and the query results."
+    assert sc.check_grounding(answer, EVIDENCE)["grounded"]
+
+
+def test_a_citation_does_not_hide_an_invented_fact_next_to_it():
+    r = sc.check_grounding("Seven Samurai won 5 awards (from Source 2).", EVIDENCE)
+    assert r["unsupported_numbers"] == ["5"] and r["unsupported_names"] == []
+    r = sc.check_grounding("Akira Kurosawa directed it (from Source 2).", EVIDENCE)
+    assert r["unsupported_names"] == ["Akira Kurosawa"]
+
+
+def test_a_possessive_is_the_same_name():
+    ev = EVIDENCE + "\nEngineering | 115"
+    assert sc.check_grounding("Overall, Engineering's staff logged 115 hours.", ev)["grounded"]
+    assert sc.check_grounding("The Engineering\u2019s total is 115 hours.", ev)["grounded"]
+    assert sc.check_grounding("Both Engineering' hours are 115.", ev)["grounded"]
+
+
+def test_a_possessive_does_not_hide_an_invented_name():
+    r = sc.check_grounding("Overall, Kurosawa's film runs 207 minutes.", EVIDENCE)
+    assert r["unsupported_names"] == ["Kurosawa"]
+
+
 def test_sentence_openers_are_not_mistaken_for_names():
     answer = "Based on the data, Seven Samurai is longest. Overall, it runs 207 minutes."
     assert sc.check_grounding(answer, EVIDENCE)["grounded"]

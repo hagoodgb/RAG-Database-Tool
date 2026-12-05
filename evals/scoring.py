@@ -213,7 +213,7 @@ def unsupported_names(answer: str, evidence: str) -> list[str]:
     starts = _sentence_start_positions(text)
     bad: list[str] = []
     for m in _NAME_RUN.finditer(text):
-        words = m.group(0).split()
+        words = [re.sub(r"['’]s?$", "", w) for w in m.group(0).split()]  # "Engineering's" -> "Engineering"
         if m.start() in starts and words[0].casefold() in _SENTENCE_STARTERS:
             words = words[1:]
         elif m.start() in starts and len(words) == 1:
@@ -228,7 +228,13 @@ def unsupported_names(answer: str, evidence: str) -> list[str]:
     return bad
 
 
+# The answer prompt asks the model to cite where a fact came from ("from Source 2"). Those
+# labels are added to the prompt, not part of the evidence text, so a citation is not a claim.
+_CITATION = re.compile(r"\bSource[ \t]+\d+\b")
+
+
 def check_grounding(answer: str, evidence: str, extra_numbers: Iterable[float] = ()) -> dict:
+    answer = _CITATION.sub("", answer)
     nums = unsupported_numbers(answer, evidence, extra_numbers)
     names = unsupported_names(answer, evidence)
     return {"grounded": not nums and not names, "unsupported_numbers": nums, "unsupported_names": names}
